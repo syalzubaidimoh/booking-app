@@ -1,6 +1,6 @@
 import streamlit as st
 import pandas as pd
-import sqlite3
+from streamlit_gsheets import GSheetsConnection
 import time as tm
 import io
 import os
@@ -17,22 +17,11 @@ st.set_page_config(
 # --- تنسيق الصفحة (CSS) ---
 st.markdown("""
     <style>
-    /* 🌟 الضربة القاضية لإخفاء جميع أدوات Streamlit والأسهم 🌟 */
-    
-    /* 1. إخفاء زر Deploy */
     .stDeployButton {display: none !important;}
-    
-    /* 2. إخفاء النقاط الثلاث (القائمة العلوية) */
     #MainMenu {display: none !important;}
     [data-testid="stHeaderActionElements"] {display: none !important;}
-    
-    /* 3. إخفاء الشريط العلوي بالكامل لضمان نظافة الصفحة */
     header {display: none !important; visibility: hidden !important;}
-    
-    /* 4. إخفاء سهم الإغلاق (<<) الموجود داخل القائمة الجانبية نهائياً */
     [data-testid="stSidebarCollapseButton"] {display: none !important;}
-    
-    /* 5. تحويل زر الفتح (عند تصغير الشاشة) إلى "نقطة" مخفية بدلاً من السهم */
     [data-testid="collapsedControl"] svg {display: none !important;}
     [data-testid="collapsedControl"]::after {
         content: "." !important;
@@ -43,74 +32,35 @@ st.markdown("""
         right: 10px;
         cursor: pointer;
     }
-
-    /* ------------------------------------------------ */
-
-    /* تحويل اتجاه الصفحة بالكامل لليمين */
-    .stApp {
-        direction: rtl;
-        text-align: right;
-    }
-
-    /* نقل القائمة الجانبية لليمين بشكل آمن */
-    [data-testid="stSidebar"] {
-        left: auto !important;
-        right: 0 !important;
-    }
-
-    /* ضبط محاذاة كل النصوص والجداول والخانات */
+    .stApp { direction: rtl; text-align: right; }
+    [data-testid="stSidebar"] { left: auto !important; right: 0 !important; }
     h1, h2, h3, h4, h5, h6, p, div, span, label { text-align: right !important; }
     th, td { text-align: right !important; direction: rtl !important; }
     input { text-align: right !important; direction: rtl; }
     .stSelectbox > div > div > div { direction: rtl; text-align: right; }
     .stButton > button { width: 100%; }
-    
-    /* الإصلاح السحري لمشكلة التقويم */
     div[data-testid="stDateInput"] { direction: ltr !important; }
     div[data-testid="stDateInput"] input { direction: rtl !important; text-align: right !important; }
     div[data-testid="stDateInput"] label { direction: rtl !important; text-align: right !important; width: 100%; }
     div[data-baseweb="popover"] { direction: ltr !important; margin-left: -40px !important; }
     div[data-baseweb="popover"]:has(div[data-baseweb="calendar"]) { margin-left: -80px !important; }
     div[data-baseweb="calendar"] { direction: ltr !important; width: max-content !important; }
-    
     </style>
     """, unsafe_allow_html=True)
 
-# --- 2. إعداد قاعدة البيانات ---
-conn = sqlite3.connect('moh_booking.db', check_same_thread=False)
-c = conn.cursor()
+# --- 2. الاتصال بجوجل شيت ---
+conn = st.connection("gsheets", type=GSheetsConnection)
 
-c.execute('''CREATE TABLE IF NOT EXISTS bookings 
-             (id INTEGER PRIMARY KEY AUTOINCREMENT, department TEXT, name TEXT, email TEXT, phone TEXT, date TEXT, start_t TEXT, end_t TEXT)''')
-c.execute('''CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)''')
-
-try:
-    c.execute("ALTER TABLE bookings ADD COLUMN department TEXT")
-    conn.commit()
-except sqlite3.OperationalError:
-    pass 
-
-c.execute("SELECT value FROM settings WHERE key='admin_password'")
-if not c.fetchone():
-    c.execute("INSERT INTO settings (key, value) VALUES ('admin_password', 'MOH2026')")
-    conn.commit()
-
-# --- دوال مساعدة ---
-def get_admin_password():
-    c.execute("SELECT value FROM settings WHERE key='admin_password'")
-    result = c.fetchone()
-    return result[0] if result else "MOH2026"
-
-def update_admin_password(new_pass):
-    c.execute("UPDATE settings SET value = ? WHERE key='admin_password'", (new_pass,))
-    conn.commit()
+def load_data():
+    # قراءة البيانات مع ضمان عدم التخزين المؤقت لرؤية التحديثات فوراً
+    return conn.read(ttl=0)
 
 # --- 3. القائمة الجانبية ---
-st.sidebar.markdown('<div class="sidebar-title" style="font-size: 22px; font-weight: bold; text-align: center !important; margin-bottom: 10px;">🛠️ العمليات</div>', unsafe_allow_html=True)
+st.sidebar.markdown('<div style="font-size: 22px; font-weight: bold; text-align: center !important; margin-bottom: 10px;">🛠️ العمليات</div>', unsafe_allow_html=True)
 action = st.sidebar.radio("اختر الإجراء:", ["حجز جديد", "إلغاء حجز سابق"])
 
 if action == "حجز جديد":
-    st.sidebar.markdown('<div class="sidebar-title" style="font-size: 18px; text-align: center !important; margin-bottom: 10px;">📝 بيانات الحجز</div>', unsafe_allow_html=True)
+    st.sidebar.markdown('<div style="font-size: 18px; text-align: center !important; margin-bottom: 10px;">📝 بيانات الحجز</div>', unsafe_allow_html=True)
     
     u_dept = st.sidebar.text_input("الإدارة / القسم")
     u_name = st.sidebar.text_input("الاسم الثلاثي")
@@ -121,67 +71,75 @@ if action == "حجز جديد":
     u_end = st.sidebar.time_input("وقت الانتهاء", value=time(8, 30))
 
     if st.sidebar.button("تأكيد الحجز", use_container_width=True):
+        existing_data = load_data()
         final_email = u_email.lower().strip()
-        final_phone = u_phone.strip()
-        
-        d_str, s_str, e_str = str(u_date), str(u_start), str(u_end)
-        
-        c.execute("SELECT * FROM bookings WHERE date = ? AND ((start_t < ? AND end_t > ?) OR (start_t < ? AND end_t > ?) OR (start_t >= ? AND end_t <= ?))", 
-                  (d_str, e_str, s_str, e_str, s_str, s_str, e_str))
-        conflict = c.fetchall()
+        final_phone = str(u_phone).strip()
+        d_str = str(u_date)
+        s_str = str(u_start)
+        e_str = str(u_end)
+
+        # التحقق من التعارض في البيانات الحالية
+        conflict = False
+        if not existing_data.empty:
+            check_df = existing_data[existing_data['date'] == d_str]
+            for _, row in check_df.iterrows():
+                if (s_str < row['end_t']) and (e_str > row['start_t']):
+                    conflict = True
+                    break
 
         if not u_dept or not u_name or not u_email or not u_phone:
-            st.sidebar.error("⚠️ جميع الخانات مطلوبة، يرجى تعبئة كافة البيانات.")
+            st.sidebar.error("⚠️ جميع الخانات مطلوبة.")
         elif len(final_phone) != 10 or not final_phone.isdigit():
-            st.sidebar.error("⚠️ رقم الجوال يجب أن يتكون من 10 أرقام صحيحة.")
+            st.sidebar.error("⚠️ رقم الجوال يجب أن يتكون من 10 أرقام.")
         elif not final_email.endswith("@moh.gov.sa"):
-            st.sidebar.error("⚠️ يجب استخدام البريد الوزاري الرسمي (@moh.gov.sa).")
+            st.sidebar.error("⚠️ يجب استخدام البريد الوزاري رسمي.")
         elif conflict:
             st.sidebar.error("⚠️ عذراً، القاعة محجوزة في هذا التوقيت.")
         elif u_date.weekday() in [4, 5]: 
-            st.sidebar.error("⚠️ الحجز متاح فقط في أيام العمل (الأحد - الخميس).")
+            st.sidebar.error("⚠️ الحجز متاح فقط من الأحد للخميس.")
         elif u_start < time(7, 30) or u_end > time(14,30):
-            st.sidebar.error("⚠️ أوقات الحجز المتاحة: 7:30 ص إلى 2:30 م.")
+            st.sidebar.error("⚠️ الأوقات المتاحة: 7:30 ص إلى 2:30 م.")
         elif u_start >= u_end:
-            st.sidebar.error("⚠️ وقت البدء يجب أن يكون قبل وقت الانتهاء.")
+            st.sidebar.error("⚠️ وقت البدء يجب أن يكون قبل الانتهاء.")
         else:
-            start_dt = datetime.combine(u_date, u_start)
-            end_dt = datetime.combine(u_date, u_end)
-            duration = (end_dt - start_dt).total_seconds() / 3600
+            # تجهيز السطر الجديد
+            new_booking = pd.DataFrame([{
+                "department": u_dept,
+                "name": u_name,
+                "email": final_email,
+                "phone": final_phone,
+                "date": d_str,
+                "start_t": s_str,
+                "end_t": e_str
+            }])
             
-            if not (0.1 <= duration <= 2):
-                st.sidebar.error("⚠️ مدة الحجز القصوى هي ساعتين.")
-            else:
-                c.execute("INSERT INTO bookings (department, name, email, phone, date, start_t, end_t) VALUES (?, ?, ?, ?, ?, ?, ?)", 
-                          (u_dept, u_name, final_email, final_phone, d_str, s_str, e_str))
-                conn.commit()
-                st.sidebar.success("✅ تم الحجز بنجاح.")
-                tm.sleep(1.5)
-                st.rerun()
+            # تحديث الملف في جوجل شيت
+            updated_df = pd.concat([existing_data, new_booking], ignore_index=True)
+            conn.update(data=updated_df)
+            st.sidebar.success("✅ تم تسجيل الحجز في السحابة بنجاح.")
+            tm.sleep(2)
+            st.rerun()
 
 elif action == "إلغاء حجز سابق":
-    st.sidebar.markdown('<div class="sidebar-title" style="font-size: 18px; text-align: center !important; margin-bottom: 10px;">❌ إلغاء موعد</div>', unsafe_allow_html=True)
+    st.sidebar.markdown('<div style="font-size: 18px; text-align: center !important; margin-bottom: 10px;">❌ إلغاء موعد</div>', unsafe_allow_html=True)
     del_email_input = st.sidebar.text_input("أدخل بريدك الوزاري")
     
     if st.sidebar.button("حذف الحجز", use_container_width=True):
+        existing_data = load_data()
         del_email_clean = del_email_input.lower().strip()
         
-        c.execute("SELECT * FROM bookings WHERE email = ?", (del_email_clean,))
-        if c.fetchall():
-            c.execute("DELETE FROM bookings WHERE email = ?", (del_email_clean,))
-            conn.commit()
-            st.sidebar.warning("🗑️ تم حذف جميع الحجوزات المرتبطة بهذا البريد.")
-            tm.sleep(1.5)
+        if not existing_data.empty and del_email_clean in existing_data['email'].values:
+            updated_df = existing_data[existing_data['email'] != del_email_clean]
+            conn.update(data=updated_df)
+            st.sidebar.warning("🗑️ تم حذف الحجوزات المرتبطة بهذا البريد.")
+            tm.sleep(2)
             st.rerun()
         else:
-            st.sidebar.error("⚠️ لا توجد حجوزات مرتبطة بهذا البريد.")
+            st.sidebar.error("⚠️ لا توجد حجوزات لهذا البريد.")
 
 # --- 4. الصفحة الرئيسية ---
-
-# --- الترويسة باستخدام الأعمدة (مع التوسيط الإجباري) ---
 col1, col2, col3 = st.columns([1, 2, 1])
-
-with col2: # العمود الأوسط 
+with col2:
     st.markdown("""
         <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%;">
             <h3 style="margin: 0; padding-bottom: 5px; color: #2C3E50; text-align: center !important;">مكتب وزارة الصحة بمحافظة القنفذة</h3>
@@ -190,99 +148,46 @@ with col2: # العمود الأوسط
         </div>
     """, unsafe_allow_html=True)
 
-with col3: # العمود الأيسر للشعار
+with col3:
     if os.path.exists("logo.png"):
         st.image("logo.png", width=130)
-    elif os.path.exists("logo.jpg"):
-        st.image("logo.jpg", width=130)
-    elif os.path.exists("logo.jpeg"):
-        st.image("logo.jpeg", width=130)
 
 st.markdown('<br><h1 style="text-align: center !important; width: 100%; margin-bottom: 20px;">🗓️ جدول حجوزات غرفة الاجتماعات</h1>', unsafe_allow_html=True)
+
+# عرض البيانات العامة
+data = load_data()
 
 st.markdown("##### 🔍 استعلام عن حجوزاتي")
 search_input = st.text_input("أدخل بريدك الإلكتروني لعرض حجوزاتك:", placeholder="مثال: name@moh.gov.sa")
 
-if search_input:
+if search_input and not data.empty:
     search_clean = search_input.lower().strip()
-    df_private = pd.read_sql_query("SELECT date as 'التاريخ', start_t as 'من', end_t as 'إلى', department as 'القسم' FROM bookings WHERE email = ? ORDER BY date", conn, params=(search_clean,))
-    
-    if not df_private.empty:
-        df_private.index = range(1, len(df_private) + 1)
-        st.success(f"تم العثور على {len(df_private)} حجز خاص بك:")
-        st.table(df_private)
+    user_df = data[data['email'] == search_clean][['date', 'start_t', 'end_t', 'department']]
+    if not user_df.empty:
+        user_df.columns = ['التاريخ', 'من', 'إلى', 'القسم']
+        st.table(user_df)
     else:
-        st.warning("لا توجد حجوزات مسجلة لهذا البريد.")
-    st.divider()
+        st.warning("لا توجد حجوزات مسجلة.")
 
-st.markdown("##### 📅 حالة القاعة العامة (المواعيد المحجوزة)")
-
-df_public = pd.read_sql_query("SELECT date as 'التاريخ', start_t as 'من', end_t as 'إلى' FROM bookings ORDER BY date, start_t", conn)
-df_public['الحالة'] = "🔴 مشغول"
-
-if not df_public.empty:
-    df_public.index = range(1, len(df_public) + 1)
-    st.table(df_public)
+st.divider()
+st.markdown("##### 📅 حالة القاعة العامة")
+if not data.empty:
+    public_df = data[['date', 'start_t', 'end_t']].copy()
+    public_df.columns = ['التاريخ', 'من', 'إلى']
+    public_df['الحالة'] = "🔴 مشغول"
+    st.table(public_df.sort_values(by='التاريخ'))
 else:
-    st.info("🟢 لا توجد حجوزات قادمة، القاعة متاحة بالكامل.")
+    st.info("🟢 القاعة متاحة بالكامل.")
 
 # --- 5. لوحة الإدارة ---
 st.divider()
-with st.expander("🔒 لوحة الإدارة (قسم التدريب والتطوير)"):
-    password_input = st.text_input("أدخل كلمة مرور الإدارة", type="password")
-    current_admin_pass = get_admin_password()
-
-    if password_input == current_admin_pass: 
-        st.success("🔓 تم تسجيل الدخول بصلاحيات المسؤول")
-        tab1, tab2 = st.tabs(["📋 سجل الحجوزات", "🔐 كلمة المرور"])
-        
-        with tab1:
-            df_admin = pd.read_sql_query("SELECT id, department as 'القسم', name as 'الاسم', email, phone, date, start_t, end_t FROM bookings", conn)
-            if not df_admin.empty:
-                df_admin.index = range(1, len(df_admin) + 1)
-                st.dataframe(df_admin, use_container_width=True)
-                
-                col_a, col_b = st.columns(2, gap="large")
-                
-                with col_b: 
-                    st.write("##### 🗑️ حذف حجز")
-                    bid = st.number_input("أدخل رقم الحجز (ID):", min_value=1, step=1)
-                    if st.button("حذف الحجز نهائياً", use_container_width=True):
-                        c.execute("DELETE FROM bookings WHERE id = ?", (bid,))
-                        conn.commit()
-                        st.rerun()
-                
-                with col_a:
-                    st.write("##### 📥 تقارير")
-                    st.info("قم بتحميل نسخة Excel كاملة من السجل.")
-                    buffer = io.BytesIO()
-                    with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-                        df_admin.to_excel(writer, index=False)
-                    st.download_button(
-                        label="تحميل ملف Excel 📥",
-                        data=buffer.getvalue(),
-                        file_name="report.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        use_container_width=True
-                    )
-            else:
-                st.warning("لا توجد بيانات للعرض.")
-        
-        with tab2:
-            st.subheader("تحديث بيانات الدخول")
-            old_pass_input = st.text_input("كلمة المرور الحالية", type="password")
-            new_pass = st.text_input("كلمة المرور الجديدة", type="password")
-            confirm_pass = st.text_input("تأكيد كلمة المرور الجديدة", type="password")
-            
-            if st.button("حفظ التغييرات"):
-                if old_pass_input == current_admin_pass:
-                    if new_pass == confirm_pass:
-                        if new_pass.strip():
-                            update_admin_password(new_pass)
-                            st.success("✅ تم تحديث كلمة المرور بنجاح!")
-                        else:
-                            st.warning("⚠️ كلمة المرور لا يمكن أن تكون فارغة.")
-                    else:
-                        st.error("⚠️ كلمة المرور الجديدة وتأكيدها غير متطابقين.")
-                else:
-                    st.error("⚠️ كلمة المرور الحالية غير صحيحة.")
+with st.expander("🔒 لوحة الإدارة"):
+    password_input = st.text_input("كلمة مرور الإدارة", type="password")
+    if password_input == "MOH2026": 
+        st.success("🔓 دخول المسؤول")
+        if not data.empty:
+            st.dataframe(data, use_container_width=True)
+            buffer = io.BytesIO()
+            with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+                data.to_excel(writer, index=False)
+            st.download_button(label="تحميل سجل الحجوزات Excel 📥", data=buffer.getvalue(), file_name="MOH_Bookings_Report.xlsx")
